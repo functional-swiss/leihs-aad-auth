@@ -232,6 +232,12 @@ Development
 
 See `Gemfile` and `Gemfile.lock`.
 
+The gems need Ruby 3.2 or later.
+
+Run the tests of the HTTP endpoints (no network, no configuration file):
+
+    bundle exec ruby test/authenticator_test.rb
+
 
 Notes and Links
 ---------------
