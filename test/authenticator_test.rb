@@ -197,6 +197,56 @@ class AuthenticatorTest < Minitest::Test
     assert_includes response.body, 'Token Expired'
   end
 
+  def assert_refused(response)
+    assert_equal 403, response.status
+    assert_nil response['Location']
+    assert_includes response.body, 'return address'
+  end
+
+  FOREIGN_ADDRESSES = [
+    { server_base_url: 'https://other.example.org' },
+    { server_base_url: 'http://leihs.example.org' },
+    { server_base_url: 'https://leihs.example.org:8443' },
+    { server_base_url: 'https://leihs.example.org.other.example' },
+    { server_base_url: 'https://user@leihs.example.org' },
+    { server_base_url: '//leihs.example.org' },
+    { server_base_url: 'javascript:alert(1)' },
+    { server_base_url: '' },
+    { server_base_url: nil },
+    { path: '.other.example/' },
+    { path: '@other.example/' }
+  ].freeze
+
+  def test_foreign_return_address_is_refused
+    FOREIGN_ADDRESSES.each { |claims| assert_refused sign_in(leihs_token(claims)) }
+  end
+
+  def test_foreign_return_address_is_refused_after_the_provider
+    nonce = query(sign_in)['nonce']
+    token = leihs_token(server_base_url: 'https://other.example.org')
+    state = JWT.encode({ sign_in_request_token: token }, TestIdp::EC[:service], 'ES256')
+    assert_refused callback(state: state, id_token: id_token({ nonce: nonce }))
+  end
+
+  def test_allowed_base_urls
+    start('allowed_base_urls' => ['https://lending.example.org', 'https://LEIHS.example.org:443/'])
+    %w[https://lending.example.org https://leihs.example.org].each do |url|
+      assert_equal 302, sign_in(leihs_token(server_base_url: url)).status
+    end
+    assert_refused sign_in(leihs_token(server_base_url: 'https://other.example.org'))
+    start('allowed_base_urls' => ['https://lending.example.org'])
+    assert_refused sign_in
+  end
+
+  def test_expired_sign_in_request_links_to_an_allowed_address
+    { 'https://leihs.example.org' => 'https://leihs.example.org',
+      'https://other.example.org' => 'https://leihs.example.org',
+      '"><script>' => 'https://leihs.example.org' }.each do |url, link|
+      response = sign_in(leihs_token(exp: Time.now.to_i - 60, server_base_url: url))
+      assert_includes response.body, %(<a href="#{link}">)
+    end
+  end
+
   def test_sign_in_request_with_foreign_signature_is_refused
     response = sign_in(JWT.encode({ email: 'user@example.org' }, TestIdp::EC[:foreign], 'ES256'))
     assert_equal 500, response.status
