@@ -13,6 +13,7 @@ require 'rest-client'
 require 'securerandom'
 require 'set'
 require 'sinatra/base'
+require 'uri'
 require 'yaml'
 
 
@@ -92,6 +93,10 @@ class AuthenticatorApp <  Sinatra::Base
 
     $name = $config[:name].presence \
       || (raise 'name must be present in config')
+
+    # The addresses at which users open leihs. The default is external_base_url.
+    $allowed_origins = Array($config[:allowed_base_urls].presence || $external_base_url)
+      .map { |url| origin(url) || (raise "allowed_base_urls: '#{url}' is not a web address") }
 
     $leihs_auth_id = $config[:leihs_auth_id].presence || $name
 
@@ -195,6 +200,35 @@ class AuthenticatorApp <  Sinatra::Base
       HTML
   end
 
+  ### return address ###########################################################
+
+  # scheme, host and port of an address; nil if it is not a plain web address
+  def origin address
+    uri = URI.parse(address.to_s)
+    return unless uri.is_a?(URI::HTTP) && uri.host.present? && uri.userinfo.nil?
+    [uri.scheme.downcase, uri.host.downcase, uri.port]
+  rescue URI::InvalidURIError
+    nil
+  end
+
+  def allowed_address? address
+    origin(address).present? && $allowed_origins.include?(origin(address))
+  end
+
+  def return_address sign_in_request
+    "#{sign_in_request.first['server_base_url']}#{sign_in_request.first['path']}"
+  end
+
+  # The signed result of a sign-in goes to an address from the config only.
+  def return_address! address
+    return address if allowed_address?(address)
+    $logger.error("return address not in allowed_base_urls: #{address.to_s.truncate(200).inspect}")
+    raise AuthenticationError,
+      "The return address of this sign-in request is not allowed. " +
+      "Contact your leihs administrator."
+  end
+
+
   ### error handling and error messages ########################################
 
   def expired_response e, sign_in_request_token
@@ -202,13 +236,15 @@ class AuthenticatorApp <  Sinatra::Base
     $logger.error "#{e} #{e.backtrace}"
     sign_in_request = JWT.decode sign_in_request_token,
       $leihs_public_key, false, { algorithm: 'ES256' }
+    base_url = sign_in_request[0]['server_base_url']
+    base_url = $external_base_url unless allowed_address?(base_url)
 
     <<-HTML.strip_heredoc
         <html>
           <head></head>
           <body>
             <h1>Error: Token Expired </h1>
-            <p> Please <a href="#{sign_in_request[0]['server_base_url']}"> try again. </a></p>
+            <p> Please <a href="#{CGI.escapeHTML(base_url)}"> try again. </a></p>
           </body>
         </html>
     HTML
@@ -259,6 +295,8 @@ class AuthenticatorApp <  Sinatra::Base
 
       $logger.debug({sign_in_request: sign_in_request})
 
+      return_address!(return_address(sign_in_request))
+
       email = sign_in_request.first["email"]
 
       nonce = SecureRandom.uuid
@@ -305,6 +343,8 @@ class AuthenticatorApp <  Sinatra::Base
 
     rescue JWT::ExpiredSignature => e
       expired_response e, sign_in_request_token
+    rescue AuthenticationError => e
+      authentication_error_response e
     rescue StandardError => e
       generic_error_response e
     end
@@ -479,8 +519,7 @@ class AuthenticatorApp <  Sinatra::Base
 
       token = JWT.encode(token_payload, $private_key, 'ES256')
 
-      url = sign_in_request.first["server_base_url"] \
-        + sign_in_request.first['path'] + "?token=#{token}"
+      url = return_address!(return_address(sign_in_request)) + "?token=#{token}"
 
       redirect url
 
