@@ -16,14 +16,14 @@
     owner: '{{app_user}}'
     recurse: yes
 
-- name: copy service file
+- name: copy application files
   copy:
-    src: '{{role_path}}/../../../{{item}}'
+    src: '{{role_path}}/../../../{{item.path}}'
     dest: '{{app_dir}}'
     owner: '{{app_user}}'
-    mode: 'preserve'
+    mode: '{{item.mode}}'
   with_items:
-    - aad-leihs-authenticator
-    - Gemfile
-    - Gemfile.lock
-    - .tool-versions
+    - { path: aad-leihs-authenticator, mode: '0755' }
+    - { path: Gemfile, mode: '0644' }
+    - { path: Gemfile.lock, mode: '0644' }
+    - { path: .tool-versions, mode: '0644' }
